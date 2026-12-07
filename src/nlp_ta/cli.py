@@ -17,7 +17,7 @@ import tempfile
 from pathlib import Path
 from typing import NoReturn
 
-from nlp_ta import __version__, schema
+from nlp_ta import __version__, models, schema
 from nlp_ta.config import SUMMARY_SENTENCES_DEFAULT, SUMMARY_SENTENCES_MAX, SUMMARY_SENTENCES_MIN
 from nlp_ta.errors import NlpTaError
 from nlp_ta.observability import configure_logging, get_logger
@@ -80,6 +80,21 @@ def _parser() -> argparse.ArgumentParser:
 
     schema_command = commands.add_parser("schema", help="print or write the result JSON Schema")
     schema_command.add_argument("--write", metavar="PATH", help="write the schema to PATH")
+
+    models_command = commands.add_parser("models", help="list or download the pinned models")
+    model_actions = models_command.add_subparsers(dest="models_action", required=True)
+    model_actions.add_parser("list", help="show each model, its pin and whether it is downloaded")
+    fetch = model_actions.add_parser(
+        "fetch",
+        help="download pinned models (the only command that uses the network); "
+        "a gated model reads its token from HF_TOKEN",
+    )
+    fetch.add_argument(
+        "names",
+        nargs="*",
+        metavar="NAME",
+        help=f"models to fetch (default: all): {', '.join(models.REGISTRY)}",
+    )
     return parser
 
 
@@ -94,6 +109,30 @@ def _write_atomically(path: Path, text: str) -> None:
     except BaseException:
         Path(temporary).unlink(missing_ok=True)
         raise
+
+
+def _models(args: argparse.Namespace) -> int:
+    if args.models_action == "list":
+        sys.stdout.write(json.dumps(models.status(), indent=2) + "\n")
+        return EXIT_OK
+    names = args.names or list(models.REGISTRY)
+    unknown = [name for name in names if name not in models.REGISTRY]
+    if unknown:
+        _error("usage", f"Unknown model {unknown[0]!r}; known: {', '.join(models.REGISTRY)}.")
+        return EXIT_USAGE
+    fetched = []
+    for name in names:
+        try:
+            path = models.fetch(models.REGISTRY[name])
+        except NlpTaError as error:
+            _error(error.code, error.message)
+            return EXIT_INPUT
+        except Exception as error:  # network and hub errors: report the type only
+            _error("fetch_failed", f"Downloading {name} failed ({type(error).__name__}).")
+            return EXIT_INPUT
+        fetched.append({"name": name, "path": str(path)})
+    sys.stdout.write(json.dumps(fetched, indent=2) + "\n")
+    return EXIT_OK
 
 
 def _same_file(first: Path, second: Path) -> bool:
@@ -122,6 +161,9 @@ def main(argv: list[str] | None = None) -> int:
         except OSError as error:
             _error("output_failed", f"The schema could not be written ({type(error).__name__}).")
             return EXIT_INPUT
+
+    if args.command == "models":
+        return _models(args)
 
     if args.output and _same_file(args.output, args.file):
         _error("output_is_input", "--output names the input transcript; choose another path.")

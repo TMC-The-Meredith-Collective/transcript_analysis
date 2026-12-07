@@ -40,6 +40,19 @@ nlp-ta = "nlp_ta.cli:main"
 [project.urls]
 Repository = "https://github.com/TMC-The-Meredith-Collective/transcript_analysis"
 
+[project.optional-dependencies]
+models = [
+    "huggingface-hub>=1.0",
+    "safetensors>=0.5",
+    "torch>=2.15",
+    "transformers>=5.0,<5.23",
+]
+# Pick at most one torch build alongside `models`. `cpu`: CPU-only wheels from
+# the PyTorch index (CI, machines without a GPU). `cuda`, or neither: the PyPI
+# wheels, which bundle CUDA on Linux.
+cpu = ["torch>=2.15"]
+cuda = ["torch>=2.15"]
+
 [build-system]
 requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
@@ -73,3 +86,14 @@ markers = [
     "legacy: runs against legacy/telecom_transcript_analyzer.py; needs legacy/requirements.txt installed and NLTK data",
     "integration: needs real models; enabled in the Build and Evaluate phases",
 ]
+
+[tool.uv]
+conflicts = [[{ extra = "cpu" }, { extra = "cuda" }]]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu", extra = "cpu" }]

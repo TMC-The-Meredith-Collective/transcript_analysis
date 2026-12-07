@@ -2,9 +2,10 @@
 
 Keyphrases and summaries here are statistical and deterministic. They need
 no model, so they run in tests and CI; the planned KeyBERT and LLM providers
-replace them when installed and measured. Sentiment has no honest
-statistical fallback across languages, so without a model provider it
-raises ProviderUnavailable and the stage is reported as skipped.
+replace them when installed and measured. Sentiment uses the pinned
+multilingual classifier (nlp_ta.providers.sentiment); it has no honest
+statistical fallback across languages, so without the model it raises
+ProviderUnavailable and the stage is reported as skipped.
 
 Callers pass redacted text. Placeholders are removed before counting.
 """
@@ -20,8 +21,17 @@ from nlp_ta.config import KEYPHRASES_MAX
 from nlp_ta.domain import lexicon_words
 from nlp_ta.errors import ProviderUnavailable
 from nlp_ta.languages import primary_subtag
+from nlp_ta.providers import sentiment as sentiment_provider
 from nlp_ta.redact import strip_placeholders
-from nlp_ta.schema import Keyphrase, SentimentScore, Summary, SummarySentence
+from nlp_ta.schema import (
+    Keyphrase,
+    SegmentSentiment,
+    SentimentLabel,
+    SentimentResult,
+    SentimentScore,
+    Summary,
+    SummarySentence,
+)
 from nlp_ta.stopwords import stopwords
 from nlp_ta.text import split_sentences, tokens
 
@@ -184,16 +194,80 @@ def summarise(
     )
 
 
-def sentiment(text: str, language: str) -> SentimentScore:
-    """Overall sentiment of `text`.
-
-    No model provider is installed in the text core, and a lexicon guess in
-    eleven languages would be a made-up score, so this raises until the
-    multilingual sentiment provider is added.
-    """
-    del text
-    raise ProviderUnavailable(
-        "provider_unavailable",
-        f"No sentiment model is installed for {primary_subtag(language)!r}; "
-        "the sentiment stage needs the model providers.",
+def _score(probabilities: dict[str, float]) -> SentimentScore:
+    """A score from label probabilities: the likeliest label, and polarity as
+    P(positive) minus P(negative). Rounded so repeated runs serialise alike."""
+    label = max(probabilities, key=probabilities.__getitem__)
+    polarity = probabilities.get("positive", 0.0) - probabilities.get("negative", 0.0)
+    return SentimentScore(
+        label=SentimentLabel(label),
+        polarity=round(min(max(polarity, -1.0), 1.0), 6),
+        confidence=round(min(max(probabilities[label], 0.0), 1.0), 6),
     )
+
+
+def _weighted_mean(rows: Sequence[tuple[dict[str, float], float]]) -> dict[str, float]:
+    total = sum(weight for _, weight in rows)
+    labels = rows[0][0].keys()
+    return {label: sum(probs[label] * weight for probs, weight in rows) / total for label in labels}
+
+
+def sentiment(text: str, language: str) -> SentimentScore:
+    """Sentiment of one text with the installed sentiment model.
+
+    Raises ProviderUnavailable, naming the fix, when the model extra or the
+    model files are missing. There is no lexicon fallback: a guess in eleven
+    languages would be a made-up score.
+    """
+    del language  # the registered model is multilingual
+    model = sentiment_provider.load_sentiment()
+    return _score(model.probabilities([strip_placeholders(text).strip()])[0])
+
+
+def sentiment_result(
+    segments: Sequence[tuple[int, str | None, str]], language: str
+) -> SentimentResult:
+    """Sentiment per segment, overall and per speaker.
+
+    `segments` are (segment number, speaker, redacted text). Overall and
+    per-speaker results average the segment probabilities weighted by text
+    length, so a long complaint outweighs a short "thanks". Evidence is up to
+    three segments that carry the overall label most strongly.
+    """
+    del language
+    scored = [
+        (number, speaker, cleaned)
+        for number, speaker, text in segments
+        if (cleaned := " ".join(strip_placeholders(text).split()))
+    ]
+    if not scored:
+        raise ProviderUnavailable("nothing_to_score", "No segment has text to score.")
+    model = sentiment_provider.load_sentiment()
+    probabilities = model.probabilities([text for _, _, text in scored])
+    weights = [float(min(len(text), _WEIGHT_CAP_CHARS)) for _, _, text in scored]
+    overall = _score(_weighted_mean(list(zip(probabilities, weights, strict=True))))
+    by_speaker: dict[str, list[tuple[dict[str, float], float]]] = {}
+    for (_, speaker, _), probs, weight in zip(scored, probabilities, weights, strict=True):
+        if speaker:
+            by_speaker.setdefault(speaker, []).append((probs, weight))
+    per_segment = [_score(probs) for probs in probabilities]
+    supporting = sorted(
+        (
+            (-probs[overall.label.value], number)
+            for (number, _, _), probs, score in zip(scored, probabilities, per_segment, strict=True)
+            if score.label is overall.label
+        )
+    )[:_EVIDENCE_SEGMENTS]
+    return SentimentResult(
+        overall=overall,
+        by_segment=tuple(
+            SegmentSentiment(segment_index=number, sentiment=score)
+            for (number, _, _), score in zip(scored, per_segment, strict=True)
+        ),
+        by_speaker={speaker: _score(_weighted_mean(rows)) for speaker, rows in by_speaker.items()},
+        evidence_segments=tuple(sorted(number for _, number in supporting)),
+    )
+
+
+_WEIGHT_CAP_CHARS = 2000
+_EVIDENCE_SEGMENTS = 3

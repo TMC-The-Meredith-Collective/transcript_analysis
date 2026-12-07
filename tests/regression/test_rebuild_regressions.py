@@ -1,9 +1,9 @@
 """The correct behaviour for each defect reproduced in the review.
 
-Every test is a strict expected failure until the Build phase implements it.
-Strict means a test that starts passing fails the run, so whoever fixes a
-case must also remove its marker; the build criterion `regression-cases`
-requires this file to have no markers left.
+Each case started as a strict expected failure and lost its marker when the
+Build phase implemented it; the build criterion `regression-cases` requires
+no markers left. The sentiment case needs the real model, so it carries the
+integration marker and runs where the model is downloaded.
 
 The calls below are the Build phase's API contract:
 
@@ -110,10 +110,9 @@ def test_generic_words_are_not_telecom_terms():
     assert _call("domain", "telecom_mentions", cases.NON_TELECOM_SENTENCE, "en") == []
 
 
-# Finding 3: needs a real multilingual sentiment model, so it runs with the
-# integration marker once Build adds the model providers.
+# Finding 3: needs the real multilingual sentiment model, so it runs with the
+# integration marker where the model is downloaded (nlp-ta models fetch).
 @pytest.mark.integration
-@build
 @pytest.mark.parametrize(
     ("text", "language"), [(cases.GERMAN_NEGATIVE, "de"), (cases.JAPANESE_NEGATIVE, "ja")]
 )

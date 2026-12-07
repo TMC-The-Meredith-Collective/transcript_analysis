@@ -158,7 +158,11 @@ def test_languages_without_a_lexicon_are_reported():
 # Sentiment -----------------------------------------------------------------
 
 
-def test_sentiment_without_a_model_provider_says_so_instead_of_guessing():
+def test_sentiment_without_the_model_says_so_instead_of_guessing(tmp_path, monkeypatch):
+    from nlp_ta.providers.sentiment import load_sentiment
+
+    monkeypatch.setenv("NLP_TA_MODEL_DIR", str(tmp_path))
+    load_sentiment.cache_clear()
     with pytest.raises(ProviderUnavailable) as caught:
         sentiment("The service is terrible.", "en")
-    assert caught.value.code == "provider_unavailable"
+    assert caught.value.code in {"models_extra_missing", "model_not_downloaded"}

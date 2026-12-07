@@ -26,7 +26,7 @@ from datetime import UTC, datetime
 from importlib.metadata import version
 from pathlib import Path
 
-from nlp_ta import analysis, domain
+from nlp_ta import analysis, domain, models
 from nlp_ta.config import (
     MAX_TEXT_FILE_BYTES,
     MAX_TEXT_FILE_MB,
@@ -44,7 +44,6 @@ from nlp_ta.schema import (
     AnalysisWarning,
     RedactionReport,
     Segment,
-    SentimentResult,
     SourceFormat,
     SpeakerStats,
     StageProvenance,
@@ -73,6 +72,7 @@ class _StageInfo:
 
     provider: str
     model: str | None = None
+    model_revision: str | None = None
 
 
 class _Run:
@@ -103,7 +103,11 @@ class _Run:
         self.status[stage] = StageStatus.COMPLETED
         self.provenance.append(
             StageProvenance(
-                stage=stage, provider=info.provider, model=info.model, duration_ms=duration_ms
+                stage=stage,
+                provider=info.provider,
+                model=info.model,
+                model_revision=info.model_revision,
+                duration_ms=duration_ms,
             )
         )
         self._event(
@@ -223,8 +227,16 @@ def analyze_text(
             for _, segment_text in segments:
                 split_sentences(segment_text, tag)
     if Stage.SENTIMENT in plan:
-        with run.optional(Stage.SENTIMENT, "sentiment-model"):
-            sentiment = SentimentResult(overall=analysis.sentiment(text, tag))
+        with run.optional(Stage.SENTIMENT, "transformers-sentiment") as info:
+            sentiment = analysis.sentiment_result(
+                [(s.index, s.speaker, s.text) for s in transcript.segments], tag
+            )
+            spec = models.REGISTRY["sentiment"]
+            info.provider, info.model, info.model_revision = (
+                spec.provider,
+                spec.repo_id,
+                spec.revision,
+            )
         if run.status[Stage.SENTIMENT] is not StageStatus.COMPLETED:
             sentiment = None
     if Stage.ENTITIES in plan:
