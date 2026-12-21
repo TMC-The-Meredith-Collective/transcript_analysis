@@ -122,7 +122,7 @@ copies. So:
 - The registry downloads `LICENSE` and `NOTICE` with the weights and treats
   a model folder without them as incomplete; a test pins this.
 - Whoever redistributes the weights (a container image, a shared volume,
-  the jarvis-agents-master slot) passes both files on with them. Phase 6
+  the david-agents-master slot) passes both files on with them. Phase 6
   mounts models from a volume rather than baking them into the image, which
   keeps this a property of the model folder.
 
