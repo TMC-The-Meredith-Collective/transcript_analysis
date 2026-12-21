@@ -22,9 +22,12 @@ def _isolated_models(request, tmp_path_factory, monkeypatch):
     if request.node.get_closest_marker("integration"):
         yield
         return
+    from nlp_ta.providers.entities import load_entity_models
     from nlp_ta.providers.sentiment import load_sentiment
 
     monkeypatch.setenv("NLP_TA_MODEL_DIR", str(tmp_path_factory.mktemp("no-models")))
     load_sentiment.cache_clear()
+    load_entity_models.cache_clear()
     yield
     load_sentiment.cache_clear()
+    load_entity_models.cache_clear()

@@ -65,6 +65,54 @@ REGISTRY: dict[str, ModelSpec] = {
             ),
             required_files=("config.json", "model.safetensors", "LICENSE", "NOTICE"),
         ),
+        # Decision 0003. Names and addresses are redacted with the union of
+        # these two GLiNER models; the general one also finds the entities.
+        ModelSpec(
+            name="entities-pii",
+            stage=Stage.ENTITIES,
+            provider="gliner",
+            repo_id="E3-JSI/gliner-multi-pii-domains-v1",
+            revision="66b7951b1e020535d2f470d4b35bc90149a1ed0d",
+            license="apache-2.0",
+            allow_patterns=(
+                "gliner_config.json",
+                "model.safetensors",
+                "tokenizer.json",
+                "tokenizer_config.json",
+                "special_tokens_map.json",
+                "spm.model",
+                "added_tokens.json",
+            ),
+            required_files=(
+                "gliner_config.json",
+                "model.safetensors",
+                "tokenizer.json",
+                "tokenizer_config.json",
+            ),
+        ),
+        ModelSpec(
+            name="entities-general",
+            stage=Stage.ENTITIES,
+            provider="gliner",
+            repo_id="urchade/gliner_multi-v2.1",
+            revision="443d26d654e0324125a96bebd8e796c14ff2efe6",
+            license="apache-2.0",
+            # No tokenizer of its own: it reads the one saved with entities-pii.
+            allow_patterns=("gliner_config.json", "model.safetensors"),
+            required_files=("gliner_config.json", "model.safetensors"),
+        ),
+        ModelSpec(
+            name="entities-backbone-config",
+            stage=Stage.ENTITIES,
+            provider="gliner",
+            repo_id="microsoft/mdeberta-v3-base",
+            revision="a0484667b22365f84929a935b5e50a51f71f159d",
+            license="mit",
+            # The encoder's configuration only; GLiNER builds the encoder
+            # from it and loads its own weights. No model weights.
+            allow_patterns=("config.json",),
+            required_files=("config.json",),
+        ),
     )
 }
 
