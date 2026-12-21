@@ -1,4 +1,4 @@
-"""The runtime limits match the manifest jarvis-runtime reads."""
+"""The runtime limits match the manifest david-runtime reads."""
 
 from pathlib import Path
 

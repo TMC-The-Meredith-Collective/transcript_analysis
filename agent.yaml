@@ -1,5 +1,5 @@
 # Agent manifest. Read by nlp_ta.config at startup (Build phase) and intended
-# as the discovery record for jarvis-runtime. tests/schema/test_manifest.py
+# as the discovery record for david-runtime. tests/schema/test_manifest.py
 # checks it against the package.
 name: nlp_ta
 version: 0.1.0
@@ -8,12 +8,12 @@ description: >-
   identifies the language, redacts personal data, and returns sentiment,
   entities, keyphrases, topics, summaries and speaker statistics as one typed
   result.
-# Owner's decision: a slot inside jarvis-agents-master (formerly
+# Owner's decision: a slot inside david-agents-master (formerly
 # agents_of_jarvis, renamed and moved to the organization), laid out like the
 # research_assistant slot. This repository is the workbench until the agent
 # meets its Definition of Done, then it moves into the slot.
 placement:
-  repository: TMC-The-Meredith-Collective/jarvis-agents-master
+  repository: TMC-The-Meredith-Collective/david-agents-master
   path: nlp_ta
   ci_workflow: .github/workflows/nlp-ta.yml
   compose_service: nlp_ta

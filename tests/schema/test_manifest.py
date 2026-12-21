@@ -130,15 +130,15 @@ def test_diarization_is_scored_strictly_on_a_fixed_dataset():
     assert criterion["lower_is_better"] is True
 
 
-def test_placement_is_a_slot_in_jarvis_agents_master():
+def test_placement_is_a_slot_in_david_agents_master():
     # Mirrors the research_assistant slot: a top-level folder, a CI workflow
     # scoped to it and a service in the monorepo docker-compose.yml.
     placement = MANIFEST["placement"]
-    assert placement["repository"] == "TMC-The-Meredith-Collective/jarvis-agents-master"
+    assert placement["repository"] == "TMC-The-Meredith-Collective/david-agents-master"
     assert placement["path"] == "nlp_ta"
     assert placement["ci_workflow"] == ".github/workflows/nlp-ta.yml"
     assert placement["compose_service"] == "nlp_ta"
     assert placement["decided"] == date(2026, 11, 29)
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    assert "jarvis-agents-master/nlp_ta" in readme
+    assert "david-agents-master/nlp_ta" in readme
     assert "agents_of_jarvis" in readme  # the former name, for anyone following old links

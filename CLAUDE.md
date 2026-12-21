@@ -4,7 +4,7 @@ Multilingual transcript analyst for text and voice. The repository is
 TMC-The-Meredith-Collective/transcript_analysis; the Python package, command,
 distribution and manifest are named `nlp_ta` / `nlp-ta` on purpose (see the
 README's Names section). Destination: the `nlp_ta` slot in
-TMC-The-Meredith-Collective/jarvis-agents-master.
+TMC-The-Meredith-Collective/david-agents-master.
 
 ## Commands
 
