@@ -39,6 +39,7 @@ from nlp_ta.ingest import decode, detect_format, parse_text
 from nlp_ta.language_id import identify
 from nlp_ta.languages import primary_subtag
 from nlp_ta.observability import get_logger
+from nlp_ta.pronouns import is_pronoun
 from nlp_ta.providers import entities as entity_provider
 from nlp_ta.redact import (
     PLACEHOLDER_PATTERN,
@@ -417,7 +418,11 @@ def _redact(
                 for hit in entity_models.find(
                     segment.text, list(_REDACTION_LABELS), REDACTION_THRESHOLD
                 ):
-                    spans.append(Span(hit.start, hit.end, _REDACTION_LABELS[hit.label]))
+                    kind = _REDACTION_LABELS[hit.label]
+                    # The models tag "I" or "Ich" as a person at this threshold.
+                    if kind == "name" and is_pronoun(segment.text[hit.start : hit.end], language):
+                        continue
+                    spans.append(Span(hit.start, hit.end, kind))
             except Exception as error:  # fall back to the rule-based recognizers
                 failure = f"the entity models failed ({type(error).__name__})."
         found.append(spans)

@@ -84,6 +84,66 @@ def test_loading_without_the_models_names_the_fetch_command():
     )
 
 
+# --- personal pronouns are not names --------------------------------------
+
+from nlp_ta.pronouns import PRONOUNS, is_pronoun  # noqa: E402
+
+
+@pytest.mark.parametrize(
+    ("value", "language"),
+    [
+        ("I", "en"),
+        ("me", "en"),
+        ("Ich", "de"),
+        ("Yo", "es"),
+        ("私", "ja"),
+        ("我", "zh"),
+        ("Я", "ru"),
+        ("أنا", "ar"),
+        ("मैं", "hi"),
+        ("I.", "en"),
+        ("personne", "fr"),
+        ("ninguém", "pt"),
+        ("никто", "ru"),
+        ("أحد", "ar"),
+        ("Io", "it"),
+        ("Eu", "pt"),
+    ],
+)
+def test_personal_pronouns_are_recognised(value, language):
+    assert is_pronoun(value, language)
+
+
+@pytest.mark.parametrize(
+    ("value", "language"),
+    [
+        ("Will", "en"),
+        ("May", "en"),
+        ("Don", "en"),
+        ("Mia", "it"),
+        ("Ernst", "de"),
+        ("Ella", "es"),
+        ("Ela", "pt"),
+        ("I am", "en"),
+        ("Sam", "en"),
+        ("私たち田中", "ja"),
+    ],
+)
+def test_given_names_and_longer_spans_are_not_pronouns(value, language):
+    assert not is_pronoun(value, language)
+
+
+def test_every_tier_1_language_has_a_pronoun_list_without_common_given_names():
+    assert set(PRONOUNS) == {"en", "es", "fr", "de", "pt", "it", "ja", "zh", "ru", "ar", "hi"}
+    given_names = {"will", "may", "don", "mia", "ella", "ela", "ernst", "mark", "sue", "said"}
+    for words in PRONOUNS.values():
+        assert not words & given_names
+
+
+def test_a_pronoun_from_another_language_is_not_filtered():
+    assert not is_pronoun("Yo", "en")  # only the detected language's list applies
+
+
 # --- the pipeline with a fake model ----------------------------------------
 
 
@@ -219,6 +279,45 @@ def test_cjk_addresses_are_redacted_by_pattern_even_if_the_model_misses_them(mon
     monkeypatch.setattr(provider, "load_entity_models", lambda: models)
     result = _run("住所は愛知県名古屋市中村区名駅1丁目1番4号です。", language="ja")
     assert result.transcript.segments[0].text == "住所は[ADDRESS 1]です。"
+
+
+@pytest.mark.parametrize(
+    ("text", "language", "kept", "redacted"),
+    [
+        (
+            "Customer: I think Will and May called. I'm Don.",
+            "en",
+            ["I think", "I'm"],
+            ["Will", "May", "Don"],
+        ),
+        ("Kunde: Ich bin Ernst.", "de", ["Ich bin"], ["Ernst"]),
+        ("Cliente: Yo soy Mia.", "es", ["Yo soy"], ["Mia"]),
+        ("お客様: 私は田中です。", "ja", ["私は"], ["田中"]),
+    ],
+)
+def test_pronouns_tagged_as_names_stay_but_one_word_names_are_redacted(
+    monkeypatch, text, language, kept, redacted
+):
+    # The fake matches substrings, so each language gets only its own words
+    # (otherwise "I" would match inside "Ich").
+    people = {
+        "en": ["I", "Will", "May", "Don"],
+        "de": ["Ich", "Ernst"],
+        "es": ["Yo", "Mia"],
+        "ja": ["私", "田中"],
+    }[language]
+    models = FakeModels({"person": [(p, 0.9) for p in people]})
+    monkeypatch.setattr(provider, "load_entity_models", lambda: models)
+    out = analyze_text(text, source_format="txt", language=language).transcript.segments[0].text
+    assert all(value in out for value in kept), out
+    assert not [value for value in redacted if value in out], out
+
+
+def test_pronoun_spans_are_not_filtered_as_addresses(monkeypatch):
+    models = FakeModels({"address": [("home", 0.9)]})
+    monkeypatch.setattr(provider, "load_entity_models", lambda: models)
+    out = _run("Customer: I work from home.").transcript.segments[0].text
+    assert out == "I work from [ADDRESS 1]."  # accepted over-redaction (decision 0003)
 
 
 def test_logs_hold_no_names_or_addresses(fake):
