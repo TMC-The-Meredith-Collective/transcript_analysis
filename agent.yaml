@@ -48,7 +48,7 @@ model:
   default_provider: offline-stub
   # Every default provider installs on Python 3.12 to 3.15 on Linux and
   # Windows; see docs/decisions/0001-python-3-15-stack.md.
-  local_providers: [whisper-transformers, silero-vad, speechbrain-ecapa, glotlid, py3langid, wtpsplit-sat, pii-recognizers, gliner, multilingual-e5, keybert]
+  local_providers: [whisper-transformers, silero-vad, speechbrain-ecapa, glotlid, py3langid, wtpsplit-sat, pii-recognizers, gliner, multilingual-e5, keybert, transformers-sentiment]
   # Hosted and local LLMs are opt-in and receive redacted text only.
   llm_providers: [anthropic, ollama]
   llm_enabled_by_default: false

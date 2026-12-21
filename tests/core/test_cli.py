@@ -116,3 +116,23 @@ def test_invalid_language_is_an_input_error(call, capsys):
     assert (
         json.loads(capsys.readouterr().err.splitlines()[-1])["error"]["code"] == "invalid_language"
     )
+
+
+def test_models_list_shows_pins_without_network(capsys):
+    assert main(["models", "list"]) == EXIT_OK
+    (entry,) = [m for m in json.loads(capsys.readouterr().out) if m["name"] == "sentiment"]
+    assert entry["present"] is False and len(entry["revision"]) == 40
+
+
+def test_models_fetch_reports_download_failures_as_json(monkeypatch, capsys):
+    def offline(spec, **kwargs):
+        raise OSError("network is off")
+
+    monkeypatch.setattr("nlp_ta.models.fetch", offline)
+    assert main(["models", "fetch", "sentiment"]) == EXIT_INPUT
+    error = json.loads(capsys.readouterr().err.splitlines()[-1])["error"]
+    assert error["code"] == "fetch_failed" and "network is off" not in error["message"]
+
+
+def test_models_fetch_rejects_unknown_names(capsys):
+    assert main(["models", "fetch", "nonexistent"]) == EXIT_USAGE
