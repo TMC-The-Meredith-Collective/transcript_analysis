@@ -1,6 +1,6 @@
 """Runtime limits and defaults.
 
-The values mirror agent.yaml, which is the discovery record jarvis-runtime
+The values mirror agent.yaml, which is the discovery record david-runtime
 reads; tests/core/test_config.py fails if the two disagree. They live here as
 well because agent.yaml is not shipped inside the installed package.
 """

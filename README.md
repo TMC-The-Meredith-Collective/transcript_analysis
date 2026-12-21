@@ -19,7 +19,7 @@ Inside the code the name stays `nlp_ta`, on purpose:
 | Python package (`import`) | `nlp_ta` |
 | Distribution on install | `nlp-ta` |
 | Command line | `nlp-ta` |
-| Manifest name (`agent.yaml`) and jarvis-agents-master slot | `nlp_ta` |
+| Manifest name (`agent.yaml`) and david-agents-master slot | `nlp_ta` |
 
 A repository's name does not affect any of these, so the rename changed no
 behaviour. Renaming them as well would change the import path, the command
@@ -29,7 +29,7 @@ and the planned slot for no functional gain, so they were kept.
 
 This is the rebuild of the original desktop application, which lives in
 [`legacy/`](legacy/) until the rebuild matches it on English. The rebuild
-follows the JARVIS Agent Foundry lifecycle:
+follows the D.A.V.I.D. Agent Foundry lifecycle:
 
 | Phase | State |
 | --- | --- |
@@ -98,7 +98,7 @@ the run's `trace_id` and never contain transcript text.
   thresholds, and they are validated in the order set in `VALIDATION_ORDER`,
   English first. Other languages get the stages their providers support.
 - **The manifest.** [`agent.yaml`](agent.yaml) is the agent's discovery
-  record for jarvis-runtime. [`system_prompt.md`](system_prompt.md) is used
+  record for david-runtime. [`system_prompt.md`](system_prompt.md) is used
   only by the opt-in LLM stages, which receive redacted text.
 - **Python 3.12 to 3.15.** Every default component installs on all four, on
   Linux and Windows, and CI requires all four. Five planned components did
@@ -169,13 +169,13 @@ legacy/            the original desktop application
 ## Placement
 
 Decided by the owner on 2026-11-29: a slot inside
-[jarvis-agents-master](https://github.com/TMC-The-Meredith-Collective/jarvis-agents-master)
-at `jarvis-agents-master/nlp_ta`, laid out like the `research_assistant` slot.
+[david-agents-master](https://github.com/TMC-The-Meredith-Collective/david-agents-master)
+at `david-agents-master/nlp_ta`, laid out like the `research_assistant` slot.
 The monorepo was called agents_of_jarvis when the decision was made; the owner
 renamed it and moved it to the organization, and the slot is unchanged. That
 means a top-level `nlp_ta/` folder, a CI workflow at
 `.github/workflows/nlp-ta.yml` scoped to `nlp_ta/**`, and an `nlp_ta`
-service in the monorepo `docker-compose.yml` on port 8002. jarvis-runtime
+service in the monorepo `docker-compose.yml` on port 8002. david-runtime
 discovers it through `agent.yaml`.
 
 This repository stays the workbench until the agent meets its Definition of
@@ -196,5 +196,5 @@ publish the port on `127.0.0.1:8002` rather than all host interfaces.
 | 2026-11-29 | Owner, Claude | Owner confirmed thresholds, tier 1 languages, Python 3.15 support and port 8002; Claude replaced five components that lack 3.15 support (decision 0001) |
 | 2026-11-29 | Owner, Claude | Owner set the diarization threshold to 11.2% strict on VoxConverse v0.3 and chose a slot in agents_of_jarvis; Claude tested pyannote on Python 3.15 (it does not run) and reopened the diarization provider in decision 0001 |
 | 2026-11-29 | Claude | Build, text core: parsers, normalisation and splitting, offline language ID, redaction, keyphrases, extractive summary, telecom terms, pipeline, JSON logging, CLI; 10 of the 11 regression cases pass; the German and Japanese sentiment case waits for the model providers |
-| 2026-11-29 | Owner, Claude | Owner transferred the repository to TMC-The-Meredith-Collective and renamed it transcript_analysis; the package, command, manifest and slot keep the name nlp_ta, documented under Names. The owner also renamed agents_of_jarvis to TMC-The-Meredith-Collective/jarvis-agents-master; the placement record follows it |
+| 2026-11-29 | Owner, Claude | Owner transferred the repository to TMC-The-Meredith-Collective and renamed it transcript_analysis; the package, command, manifest and slot keep the name nlp_ta, documented under Names. The owner also renamed agents_of_jarvis to TMC-The-Meredith-Collective/david-agents-master; the placement record follows it |
 | 2026-11-30 | Claude | Landed the rename documentation and added `CLAUDE.md` for coding agents, checked against the code on `main` |
