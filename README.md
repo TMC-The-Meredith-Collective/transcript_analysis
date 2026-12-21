@@ -36,13 +36,14 @@ follows the JARVIS Agent Foundry lifecycle:
 | 0. Make main safe | Done in pull request #1 |
 | 1. Define | Done in pull request #2: result schema, language policy, manifest, success criteria, regression cases |
 | 2. Build: text core | Done in pull request #3: ingest, language ID, redaction, keyphrases, summaries, telecom terms, CLI |
-| 2b. Build: model providers | In progress on `build/model-providers`: sentiment first, then entities, topics, GlotLID, SaT segmentation |
+| 2b. Build: model providers | In progress. Sentiment on `claude/model-providers` (model registry, `nlp-ta models`, decision 0002); then entities, topics, GlotLID, SaT segmentation |
 | 3. Build: voice | Planned |
 | 4. Tune, 5. Evaluate, 6. Deploy, 7. Monitor and place | Planned |
 
 The text core analyses text transcripts offline, with no model downloads.
-Stages that need a model (sentiment, entities, topics) report `skipped` with
-a warning until the model providers land; they never return a made-up score.
+Sentiment uses a pinned local model once it is fetched (see Models); without
+it, and for entities and topics until their providers land, the stage reports
+`skipped` with a warning naming the fix. No stage returns a made-up score.
 
 ## Quickstart
 
@@ -69,7 +70,8 @@ What runs offline, by stage:
 | summary | extractive | Highest-weighted sentences in order; each cites its segment |
 | domain | telecom term lists | en, es, pt, fr, de, it; other languages skip with a warning |
 | report | built in | Segments, words (characters for zh and ja) and talk time per speaker |
-| sentiment, entities, topics | none yet | Skipped with `provider_unavailable` |
+| sentiment | pinned model (see Models) | Skipped with `models_extra_missing` or `model_not_downloaded` until installed and fetched |
+| entities, topics | none yet | Skipped with `provider_unavailable` |
 
 Redaction limits, stated on every result as warnings where they apply:
 
@@ -83,6 +85,60 @@ Redaction limits, stated on every result as warnings where they apply:
   their own, and undetermined text, get a `phone_regions_unknown` warning.
 Errors go to stderr as JSON with a stable `code`; logs are JSON lines with
 the run's `trace_id` and never contain transcript text.
+
+## Models
+
+Stages that need a neural model use one pinned in `src/nlp_ta/models.py`
+(`REGISTRY`): a Hugging Face repository, a full commit hash and a licence
+from the allow-list (Apache-2.0, MIT, CC-BY-4.0, BSD-3-Clause). Analysis
+loads models from local files only and never downloads; `nlp-ta models
+fetch` is the only command that uses the network. Decision 0002 explains
+why, and why this sentiment model.
+
+```
+uv sync --extra models                # torch from PyPI (bundles CUDA on Linux)
+uv sync --extra models --extra cpu    # CPU-only torch from the PyTorch index
+uv run nlp-ta models list             # each model, its pin, licence and whether it is present
+uv run nlp-ta models fetch sentiment  # download the pinned revision (all models when no name is given)
+```
+
+`cpu` and `cuda` are mutually exclusive extras; with neither, torch comes
+from PyPI. A gated model reads its token from `HF_TOKEN` at fetch time only.
+
+| Model | Stage | Repository and revision | Licence | Disk |
+| --- | --- | --- | --- | --- |
+| `sentiment` | sentiment | [Horizon-Labs/multilingual-sentiment-base](https://huggingface.co/Horizon-Labs/multilingual-sentiment-base) at `527798bdff86b0e3edf1df2a61361879ca41e7ec` | Apache-2.0, with a NOTICE carrying mmBERT's MIT licence | 1.2 GB |
+
+The fetch also downloads the model's `LICENSE` and `NOTICE`, and a model
+folder without them is not treated as present. If you redistribute the
+weights (for example in a container image or a shared volume), pass both
+files on with them.
+
+- Where models are stored: `NLP_TA_MODEL_DIR` when set, otherwise
+  `~/.cache/nlp_ta/models` (`%LOCALAPPDATA%\nlp_ta\models` on Windows), one
+  folder per model and revision. A download goes to a temporary folder and
+  is moved into place only when every required file is present.
+- Device: CPU in float32 by default. Set `NLP_TA_DEVICE=cuda` (or another
+  torch device name) to run on a GPU; this needs the PyPI torch, not
+  `--extra cpu`.
+- Measured on elmo (i9-12900K, CPU): about 1.5 GB peak memory and 16 ms per
+  short sentence after a load of about 4.5 seconds.
+
+### Running the model checks
+
+The offline suite never needs a model: it uses tiny local fixtures and
+blocks the network. The integration tests use the real models:
+
+```
+uv sync --extra models
+uv run nlp-ta models fetch sentiment
+uv run pytest -m integration
+uv run pytest tests/regression -m 'not legacy' --runxfail
+NLP_TA_DEVICE=cuda uv run pytest -m integration   # on a GPU
+```
+
+CI runs the tiny-model tests with CPU-only torch in the `models` job; it
+never downloads a model.
 
 ## What the Define phase fixes in place
 
@@ -153,10 +209,12 @@ src/nlp_ta/        package
   ingest.py          file parsers          text.py       normalise, split, tokenise
   language_id.py     detection and tiers   redact.py     PII recognizers
   analysis.py        keyphrases, summary   domain.py     telecom terms (data/)
+  models.py          model registry        providers/    sentiment model provider
   cli.py             nlp-ta command        observability.py  JSON logs
 schema/            committed JSON Schema of AnalysisResult
 samples/           synthetic transcripts for the quickstart
-tests/core/        unit and end-to-end tests for the text core
+tests/core/        unit and end-to-end tests for the text core and providers
+tests/integration/ tests against the real models (marker: integration)
 tests/schema/      contract tests for the schema, language policy, manifest and criteria
 tests/regression/  one case per defect found in the review
 evals/             success criteria; the evaluation runner arrives in Phase 5
@@ -198,3 +256,4 @@ publish the port on `127.0.0.1:8002` rather than all host interfaces.
 | 2026-11-29 | Claude | Build, text core: parsers, normalisation and splitting, offline language ID, redaction, keyphrases, extractive summary, telecom terms, pipeline, JSON logging, CLI; 10 of the 11 regression cases pass; the German and Japanese sentiment case waits for the model providers |
 | 2026-11-29 | Owner, Claude | Owner transferred the repository to TMC-The-Meredith-Collective and renamed it transcript_analysis; the package, command, manifest and slot keep the name nlp_ta, documented under Names. The owner also renamed agents_of_jarvis to TMC-The-Meredith-Collective/jarvis-agents-master; the placement record follows it |
 | 2026-11-30 | Claude | Landed the rename documentation and added `CLAUDE.md` for coding agents, checked against the code on `main` |
+| 2026-12-04 | Owner, Claude | Model providers, sentiment: model registry and `nlp-ta models list/fetch`; CPU-only torch extra and a `models` CI job. The first pinned model (clapAI modernBERT-base) scored the German regression case positive; Claude shortlisted and measured six replacements and the owner chose Horizon-Labs multilingual-sentiment-base (decision 0002) |

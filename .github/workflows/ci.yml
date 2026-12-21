@@ -27,3 +27,24 @@ jobs:
           uv run ruff format --check .
       - name: Test
         run: uv run pytest
+
+  models:
+    name: model providers on CPU (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.15"]
+    env:
+      # No model downloads in CI: the tests use tiny local fixtures, and the
+      # suite blocks sockets; this makes any Hub lookup fail fast as well.
+      HF_HUB_OFFLINE: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Install with the models extra and CPU-only torch
+        run: uv sync --locked --python ${{ matrix.python-version }} --extra models --extra cpu
+      - name: Check torch is the CPU build
+        run: uv run --no-sync python -c "import torch; assert torch.version.cuda is None, torch.__version__; print(torch.__version__)"
+      - name: Tiny-model tests
+        run: uv run --no-sync pytest tests/core/test_sentiment.py tests/core/test_models.py

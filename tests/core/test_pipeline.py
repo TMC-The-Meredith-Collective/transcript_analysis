@@ -73,10 +73,12 @@ def test_skipped_model_stages_explain_themselves():
     result = _analyse()
     codes = {(w.stage, w.code) for w in result.warnings}
     assert {
-        (Stage.SENTIMENT, "provider_unavailable"),
         (Stage.ENTITIES, "provider_unavailable"),
         (Stage.TOPICS, "provider_unavailable"),
     } <= codes
+    # Sentiment names the missing piece: the model extra or the model files.
+    sentiment_codes = {code for stage, code in codes if stage is Stage.SENTIMENT}
+    assert sentiment_codes & {"models_extra_missing", "model_not_downloaded"}
     assert result.sentiment is None and result.entities == () and result.topics == ()
 
 
