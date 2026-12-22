@@ -20,7 +20,10 @@ together over the original text, and the union of their spans is taken:
   one `[ADDRESS n]`.
 - A "name" span is dropped only when the whole span, ignoring case and edge
   punctuation, is a personal pronoun in the detected language
-  (`src/nlp_ta/pronouns.py`). Address spans are never filtered.
+  (`src/nlp_ta/pronouns.py`): personal pronouns, elided pronouns (the span
+  stops at the apostrophe, so French "J'habite" gives "J"), first-person
+  possessives ("Meine", "我家") and a few indefinites ("nobody"). Address
+  spans are never filtered.
 - Rule-based patterns find Japanese and Chinese postal addresses
   (`nlp_ta.redact.cjk_addresses`); they run with or without the models.
 - Formatted identifiers (email, phone, card, IBAN, IP) win where spans
@@ -34,7 +37,8 @@ together over the original text, and the union of their spans is taken:
   redacted text.
 - Warnings: `names_not_redacted` only when the models are unavailable or
   fail; `addresses_unreliable` for every language except en, fr, de, pt, it,
-  ar and hi.
+  ar and hi. The owner kept it for ja and zh on 2026-12-21, to be revisited
+  in phase 5a with hand-labelled data.
 
 `urchade/gliner_multi_pii-v1` was measured but is not registered: its
 weights are published only as a pickle (`pytorch_model.bin`).
@@ -89,9 +93,16 @@ ordinary words ("Will", "May", "Don", "Mia", "Ernst", 57 cases):
 
 "Bill" and "Art" are missed by the models, not by the filter. Accepted and
 not filtered: words the models call addresses, such as "home" or "contact
-number", become `[ADDRESS n]`, and pronouns that are also common given
-names (Spanish "ella", Portuguese "ela") are left off the pronoun lists, so
-they are hidden as names.
+number", become `[ADDRESS n]`; words that are also common given names
+(Spanish "ella" and "mía", Italian "mia", Portuguese "ela") are left off the
+pronoun lists, so they are hidden as names; and other words the models tag
+as names stay hidden, such as Spanish "Vivo" ("I live") in "Vivo en la
+Calle Mayor 3".
+
+Elided pronouns and first-person possessives were added after review
+("J'habite" gave "[NAME 1]'habite", "Meine Adresse" lost "Meine", "我家在"
+lost "我家"). With them, the probe set still gives 88 of 88 names and 53 of
+55 addresses, and the one-word names still 55 of 57.
 
 ## How the models load
 

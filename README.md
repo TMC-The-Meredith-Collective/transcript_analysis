@@ -89,9 +89,11 @@ Redaction limits, stated on every result as warnings where they apply:
   `addresses_unreliable` warning. Those seven fully hid every address in a
   small probe set labelled by Claude, not by hand (decision 0003).
 - The models also hide some ordinary words: "home" or "contact number" can
-  become `[ADDRESS n]`. Personal pronouns tagged as names ("I", "Ich", "私")
-  are kept; pronouns that are also common given names (Spanish "ella") are
-  not, so they are hidden.
+  become `[ADDRESS n]`, and Spanish "Vivo" ("I live") can become `[NAME n]`.
+  Pronouns and first-person possessives tagged as names ("I", "Ich", "私",
+  the "J" of "J'habite", "Meine", "我家") are kept; those that are also
+  common given names (Spanish "ella" and "mía", Italian "mia") are not, so
+  they are hidden.
 - Phone numbers written without a `+` are found in the national formats of
   the transcript language's countries (`src/nlp_ta/data/phone_regions.yaml`).
   A national-format number from an unrelated country is indistinguishable

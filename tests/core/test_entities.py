@@ -133,9 +133,64 @@ def test_given_names_and_longer_spans_are_not_pronouns(value, language):
     assert not is_pronoun(value, language)
 
 
+@pytest.mark.parametrize(
+    ("value", "language"),
+    [
+        # Elided pronouns: the span stops at the apostrophe ("J'habite").
+        ("J", "fr"),
+        ("m", "fr"),
+        ("M", "it"),
+        # First-person possessives.
+        ("my", "en"),
+        ("Our", "en"),
+        ("mon", "fr"),
+        ("Ma", "fr"),
+        ("nos", "fr"),
+        ("Meine", "de"),
+        ("meinem", "de"),
+        ("unser", "de"),
+        ("Mi", "es"),
+        ("nuestra", "es"),
+        ("Minha", "pt"),
+        ("nosso", "pt"),
+        ("Mio", "it"),
+        ("nostri", "it"),
+        ("私の", "ja"),
+        ("我が家", "ja"),
+        ("我家", "zh"),
+        ("我的", "zh"),
+        ("我们的", "zh"),
+        ("Мой", "ru"),
+        ("нашу", "ru"),
+        ("لي", "ar"),
+        ("मेरा", "hi"),
+        ("हमारे", "hi"),
+    ],
+)
+def test_elided_pronouns_and_first_person_possessives_are_recognised(value, language):
+    assert is_pronoun(value, language)
+
+
+@pytest.mark.parametrize(("value", "language"), [("Mía", "es"), ("Mia", "it"), ("Vivo", "es")])
+def test_possessives_that_are_given_names_and_verbs_stay_names(value, language):
+    assert not is_pronoun(value, language)
+
+
 def test_every_tier_1_language_has_a_pronoun_list_without_common_given_names():
     assert set(PRONOUNS) == {"en", "es", "fr", "de", "pt", "it", "ja", "zh", "ru", "ar", "hi"}
-    given_names = {"will", "may", "don", "mia", "ella", "ela", "ernst", "mark", "sue", "said"}
+    given_names = {
+        "will",
+        "may",
+        "don",
+        "mia",
+        "mía",
+        "ella",
+        "ela",
+        "ernst",
+        "mark",
+        "sue",
+        "said",
+    }
     for words in PRONOUNS.values():
         assert not words & given_names
 
@@ -311,6 +366,36 @@ def test_pronouns_tagged_as_names_stay_but_one_word_names_are_redacted(
     out = analyze_text(text, source_format="txt", language=language).transcript.segments[0].text
     assert all(value in out for value in kept), out
     assert not [value for value in redacted if value in out], out
+
+
+@pytest.mark.parametrize(
+    ("text", "language", "person", "address", "expected"),
+    [
+        (
+            "J'habite au 12 rue de la Paix.",
+            "fr",
+            "J",
+            "12 rue de la Paix",
+            "J'habite au [ADDRESS 1].",
+        ),
+        (
+            "Meine Adresse ist Am Markt 7.",
+            "de",
+            "Meine",
+            "Am Markt 7",
+            "Meine Adresse ist [ADDRESS 1].",
+        ),
+        ("我家在朝阳区望京街10号。", "zh", "我家", "朝阳区望京街10号", "我家在[ADDRESS 1]。"),
+        # "Vivo" (I live) is tagged as a name and stays hidden (decision 0003).
+        ("Vivo en la Calle Mayor 3.", "es", "Vivo", "Calle Mayor 3", "[NAME 1] en la [ADDRESS 1]."),
+    ],
+)
+def test_reported_words_redacted_as_names(monkeypatch, text, language, person, address, expected):
+    # The spans the real models return for these sentences.
+    models = FakeModels({"person": [(person, 0.75)], "address": [(address, 0.9)]})
+    monkeypatch.setattr(provider, "load_entity_models", lambda: models)
+    result = analyze_text(text, source_format="txt", language=language)
+    assert result.transcript.segments[0].text == expected
 
 
 def test_pronoun_spans_are_not_filtered_as_addresses(monkeypatch):
