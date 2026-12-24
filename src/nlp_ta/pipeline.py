@@ -37,11 +37,24 @@ from nlp_ta.config import (
 from nlp_ta.errors import InputError, ProviderUnavailable
 from nlp_ta.ingest import decode, detect_format, parse_text
 from nlp_ta.language_id import identify
+from nlp_ta.languages import primary_subtag
 from nlp_ta.observability import get_logger
-from nlp_ta.redact import SpeakerRedactor, phone_regions, redact, strip_placeholders
+from nlp_ta.pronouns import is_pronoun
+from nlp_ta.providers import entities as entity_provider
+from nlp_ta.redact import (
+    PLACEHOLDER_PATTERN,
+    PlaceholderNumbers,
+    Span,
+    SpeakerRedactor,
+    cjk_addresses,
+    phone_regions,
+    redact_spans,
+    strip_placeholders,
+)
 from nlp_ta.schema import (
     AnalysisResult,
     AnalysisWarning,
+    Entity,
     RedactionReport,
     Segment,
     SourceFormat,
@@ -64,6 +77,28 @@ _ANALYSIS_STAGES = (
     Stage.SUMMARY,
     Stage.DOMAIN,
 )
+
+
+# Decision 0003: names and addresses are redacted with the union of both
+# GLiNER models at this threshold, chosen on Claude's small probe set.
+REDACTION_THRESHOLD = 0.3
+_REDACTION_LABELS = {"person": "name", "address": "address"}
+ENTITY_THRESHOLD = 0.5
+_ENTITY_LABELS = {
+    "organization": "ORGANIZATION",
+    "location": "LOCATION",
+    "product": "PRODUCT",
+    "date": "DATE",
+    "amount": "AMOUNT",
+}
+_PLACED_LABELS = {"name": "PERSON", "address": "ADDRESS"}
+# Languages whose addresses the models fully hid in the probe set (5 of 5
+# each, decision 0003). Every other language gets an addresses_unreliable
+# warning: es and ru left part of an address visible; ja and zh reach 5 of 5
+# only through the postal patterns in nlp_ta.redact, which need a written
+# prefecture or province (or city and ward) and a block number; the rest
+# were not measured. The sample is small and labelled by Claude, not by hand.
+ADDRESS_RELIABLE_LANGUAGES = frozenset({"en", "fr", "de", "pt", "it", "ar", "hi"})
 
 
 @dataclass
@@ -189,16 +224,36 @@ def analyze_text(
             )
     tag = detection.language
 
-    with run.stage(Stage.REDACT, "pii-recognizers", f"phonenumbers {version('phonenumbers')}"):
-        transcript, report = _redact(raw, tag)
-        # Names and street addresses need the entity model; say so on every
-        # result rather than let redaction.applied imply they were covered.
-        run.warn(
-            Stage.REDACT,
-            "names_not_redacted",
-            "Names and street addresses are not redacted: no entity model is installed. "
-            "Formatted identifiers (email, phone, card, IBAN, IP) are.",
-        )
+    with run.stage(
+        Stage.REDACT, "pii-recognizers", f"phonenumbers {version('phonenumbers')}"
+    ) as info:
+        entity_models, unavailable = _entity_models()
+        transcript, report, placed, failure = _redact(raw, tag, entity_models)
+        if failure is not None:
+            entity_models, unavailable = None, failure
+        if entity_models is None:
+            # Say so on every such result rather than let redaction.applied
+            # imply names and addresses were covered.
+            run.warn(
+                Stage.REDACT,
+                "names_not_redacted",
+                f"Names and street addresses are not redacted: {unavailable} "
+                "Formatted identifiers (email, phone, card, IBAN, IP) are.",
+            )
+        else:
+            info.model = (
+                f"phonenumbers {version('phonenumbers')}, "
+                f"{models.REGISTRY[entity_provider.PII_MODEL].repo_id}, "
+                f"{models.REGISTRY[entity_provider.GENERAL_MODEL].repo_id}"
+            )
+            info.model_revision = entity_models.revision
+            if primary_subtag(tag) not in ADDRESS_RELIABLE_LANGUAGES:
+                run.warn(
+                    Stage.REDACT,
+                    "addresses_unreliable",
+                    f"Postal addresses in {tag!r} are not reliably redacted: parts of an "
+                    "address may remain. Names and formatted identifiers are redacted.",
+                )
         if not phone_regions(tag)[1]:
             run.warn(
                 Stage.REDACT,
@@ -220,7 +275,7 @@ def analyze_text(
     text = transcript.full_text()
     segments = [(segment.index, segment.text) for segment in transcript.segments]
     sentiment = summary = None
-    keyphrases = domain_mentions = ()
+    keyphrases = domain_mentions = entities = ()
 
     if Stage.SEGMENT in plan:
         with run.optional(Stage.SEGMENT, "rule-based-splitter"):
@@ -240,11 +295,15 @@ def analyze_text(
         if run.status[Stage.SENTIMENT] is not StageStatus.COMPLETED:
             sentiment = None
     if Stage.ENTITIES in plan:
-        run.skip(
-            Stage.ENTITIES,
-            "provider_unavailable",
-            "No entity model is installed; the entities stage needs the model providers.",
-        )
+        if entity_models is None:
+            run.skip(Stage.ENTITIES, "provider_unavailable", f"No entities: {unavailable}")
+        else:
+            with run.optional(Stage.ENTITIES, "gliner") as info:
+                entities = _entities(transcript, placed, entity_models)
+                spec = models.REGISTRY[entity_provider.GENERAL_MODEL]
+                info.model, info.model_revision = spec.repo_id, spec.revision
+            if run.status[Stage.ENTITIES] is not StageStatus.COMPLETED:
+                entities = ()
     if Stage.KEYPHRASES in plan:
         with run.optional(Stage.KEYPHRASES, analysis.KEYPHRASE_PROVIDER):
             keyphrases = tuple(analysis.keyphrases(text, tag))
@@ -274,6 +333,7 @@ def analyze_text(
         redaction=report,
         stage_status=run.status,
         sentiment=sentiment,
+        entities=entities,
         keyphrases=keyphrases,
         summary=summary,
         speakers=speakers,
@@ -329,14 +389,72 @@ def analyze_file(path: str | Path, **options: object) -> AnalysisResult:
     return analyze_text(content, source_format=source_format, source_name=file.name, **options)  # type: ignore[arg-type]
 
 
-def _redact(raw: Transcript, language: str) -> tuple[Transcript, RedactionReport]:
-    speakers = SpeakerRedactor(language, reserved=raw.speakers())
-    counts: Counter[str] = Counter()
-    segments = []
+def _entity_models() -> tuple[entity_provider.EntityModels | None, str | None]:
+    """The entity models, or None and the reason they cannot be used."""
+    try:
+        return entity_provider.load_entity_models(), None
+    except ProviderUnavailable as error:
+        return None, error.message
+    except Exception as error:  # a broken install must not sink the result
+        return None, f"the entity models failed to load ({type(error).__name__})."
+
+
+def _redact(
+    raw: Transcript, language: str, entity_models: entity_provider.EntityModels | None
+) -> tuple[Transcript, RedactionReport, dict[int, list[tuple[str, int, int]]], str | None]:
+    """Redact every segment and speaker label.
+
+    Pass 1 finds names and addresses in every segment, so a speaker label
+    that is one of the names shares its placeholder; pass 2 replaces them.
+    Returns the transcript, the report, each segment's name and address
+    placeholders, and the reason the models could not be used, if they failed.
+    """
+    failure = None
+    found: list[list[Span]] = []
     for segment in raw.segments:
-        text, found = redact(segment.text, language)
-        counts.update(found)
-        speaker = speakers.redact(segment.speaker) if segment.speaker else None
+        spans = cjk_addresses(segment.text)
+        if entity_models is not None and failure is None:
+            try:
+                for hit in entity_models.find(
+                    segment.text, list(_REDACTION_LABELS), REDACTION_THRESHOLD
+                ):
+                    kind = _REDACTION_LABELS[hit.label]
+                    # The models tag "I" or "Ich" as a person at this threshold.
+                    if kind == "name" and is_pronoun(segment.text[hit.start : hit.end], language):
+                        continue
+                    spans.append(Span(hit.start, hit.end, kind))
+            except Exception as error:  # fall back to the rule-based recognizers
+                failure = f"the entity models failed ({type(error).__name__})."
+        found.append(spans)
+    if failure is not None:
+        # Use no model output at all once a call has failed, so every segment
+        # is redacted the same way.
+        found = [cjk_addresses(segment.text) for segment in raw.segments]
+
+    literal = {m.group() for s in raw.segments for m in PLACEHOLDER_PATTERN.finditer(s.text)}
+    numbers = PlaceholderNumbers(reserved=set(raw.speakers()) | literal)
+    detected_names = {
+        " ".join(segment.text[s.start : s.end].casefold().split())
+        for segment, spans in zip(raw.segments, found, strict=True)
+        for s in spans
+        if s.kind == "name"
+    }
+    speakers = SpeakerRedactor(language, reserved=set(raw.speakers()) | literal)
+    counts: Counter[str] = Counter()
+    placed: dict[int, list[tuple[str, int, int]]] = {}
+    named_labels: set[str] = set()
+    segments = []
+    for segment, spans in zip(raw.segments, found, strict=True):
+        text, kinds, positions = redact_spans(segment.text, language, spans, numbers)
+        counts.update(kinds)
+        placed[segment.index] = positions
+        speaker = None
+        if segment.speaker:
+            if " ".join(segment.speaker.casefold().split()) in detected_names:
+                speaker = numbers.label("name", segment.speaker)
+                named_labels.add(segment.speaker)
+            else:
+                speaker = speakers.redact(segment.speaker)
         segments.append(
             Segment(
                 index=segment.index,
@@ -348,10 +466,54 @@ def _redact(raw: Transcript, language: str) -> tuple[Transcript, RedactionReport
             )
         )
     counts.update(speakers.counts)
+    counts["name"] += len(named_labels)
     transcript = Transcript(
         source_name=raw.source_name, source_format=raw.source_format, segments=tuple(segments)
     )
-    return transcript, RedactionReport(applied=True, counts=dict(counts))
+    report = RedactionReport(applied=True, counts={k: v for k, v in counts.items() if v})
+    return transcript, report, placed, failure
+
+
+def _entities(
+    transcript: Transcript,
+    placed: dict[int, list[tuple[str, int, int]]],
+    entity_models: entity_provider.EntityModels,
+) -> tuple[Entity, ...]:
+    """Entities in the redacted segments: the name and address placeholders,
+    and what the general model finds outside them."""
+    out: list[Entity] = []
+    for segment in transcript.segments:
+        text = segment.text
+        for kind, start, end in placed.get(segment.index, []):
+            out.append(
+                Entity(
+                    text=text[start:end],
+                    label=_PLACED_LABELS[kind],
+                    start_char=start,
+                    end_char=end,
+                    segment_index=segment.index,
+                )
+            )
+        masks = [(m.start(), m.end()) for m in PLACEHOLDER_PATTERN.finditer(text)]
+        for hit in entity_models.find(
+            text, list(_ENTITY_LABELS), ENTITY_THRESHOLD, general_only=True
+        ):
+            if any(s < hit.end and hit.start < e for s, e in masks):
+                continue
+            value = text[hit.start : hit.end]
+            if not value.strip():
+                continue
+            out.append(
+                Entity(
+                    text=value,
+                    label=_ENTITY_LABELS[hit.label],
+                    start_char=hit.start,
+                    end_char=hit.end,
+                    segment_index=segment.index,
+                    confidence=round(min(max(hit.score, 0.0), 1.0), 6),
+                )
+            )
+    return tuple(sorted(out, key=lambda e: (e.segment_index, e.start_char, e.end_char)))
 
 
 def _speaker_stats(transcript: Transcript, language: str) -> tuple[SpeakerStats, ...]:

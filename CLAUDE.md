@@ -44,8 +44,9 @@ extra, plus at most one of `cpu` (CPU-only torch, as in CI) or `cuda`:
 - `src/nlp_ta/`: `pipeline.py` (stage order and statuses), `ingest.py`,
   `language_id.py`, `redact.py`, `analysis.py` (keyphrases, summary,
   sentiment aggregation), `models.py` (pinned model registry and fetch),
-  `providers/` (model-backed providers), `observability.py` (JSON
-  logging), `cli.py`, and `schema.py` (frozen pydantic contract `AnalysisResult`, exported to
+  `providers/` (model-backed providers: sentiment, and the GLiNER entity
+  models used for name and address redaction), `pronouns.py`,
+  `observability.py` (JSON logging), `cli.py`, and `schema.py` (frozen pydantic contract `AnalysisResult`, exported to
   `schema/analysis_result.schema.json`).
 - `agent.yaml`: manifest; `tests/schema/test_manifest.py` pins it.
 - `system_prompt.md` and `src/nlp_ta/llm_contract.py`: the opt-in LLM stages
@@ -53,7 +54,8 @@ extra, plus at most one of `cpu` (CPU-only torch, as in CI) or `cuda`:
 - `evals/criteria.yaml`: success criteria, thresholds and the command that
   verifies each. Confirmed thresholds are never lowered.
 - `docs/decisions/`: decision records; 0001 explains the Python 3.15 stack,
-  0002 the model registry and the sentiment model.
+  0002 the model registry and the sentiment model, 0003 name and address
+  redaction and the entities stage.
 - `legacy/`: the original desktop app, kept until English parity.
 
 ## Rules specific to this project

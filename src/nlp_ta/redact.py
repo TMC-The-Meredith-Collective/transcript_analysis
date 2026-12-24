@@ -12,9 +12,12 @@ matches rather than trusting a pattern alone:
 - IBANs that pass the ISO 13616 mod 97 check;
 - IPv4 and IPv6 addresses that the standard library parses.
 
-Names and street addresses need a model (GLiNER in the plan) and are not
-found here. Matches are replaced with placeholders such as "[PHONE]"; the
-original text is never stored, logged or returned.
+Names and postal addresses need a model: the entity provider finds them and
+passes their spans to redact_spans(), which also applies the rule-based
+Japanese and Chinese postal address patterns here (cjk_addresses). Formatted
+identifiers become placeholders such as "[PHONE]"; names and addresses become
+numbered placeholders ("[NAME 1]", "[ADDRESS 2]"), the same number for the
+same value. The original text is never stored, logged or returned.
 """
 
 from __future__ import annotations
@@ -105,6 +108,202 @@ def redact(text: str, language: str) -> tuple[str, Counter[str]]:
         cursor = span.end
     pieces.append(text[cursor:])
     return "".join(pieces), counts
+
+
+def redact_spans(
+    text: str, language: str, model_spans: Iterable[Span], numbers: PlaceholderNumbers
+) -> tuple[str, Counter[str], list[tuple[str, int, int]]]:
+    """Redact formatted identifiers plus the given name and address spans.
+
+    Formatted identifiers win where spans overlap; an address wins over a name.
+    The part of a lower-ranked span that no higher-ranked one covers is still
+    redacted, so nothing a recognizer found stays visible. Neighbouring
+    address pieces are joined first (join_address_spans).
+
+    Returns the redacted text, counts by kind, and (kind, start, end) of each
+    name and address placeholder in the redacted text.
+    """
+    spans = list(model_spans)
+    chosen: list[Span] = list(find_pii(text, language))
+    for kind in ("address", "name"):
+        own = sorted(s for s in spans if s.kind == kind)
+        merged = join_address_spans(text, own) if kind == "address" else _merge_overlaps(own)
+        for span in merged:
+            chosen.extend(_uncovered(text, span, chosen))
+    counts: Counter[str] = Counter()
+    placed: list[tuple[str, int, int]] = []
+    pieces: list[str] = []
+    cursor = length = 0
+    for span in sorted(chosen):
+        before = text[cursor : span.start]
+        pieces.append(before)
+        length += len(before)
+        if span.kind in ("name", "address"):
+            placeholder = numbers.label(span.kind, text[span.start : span.end])
+            placed.append((span.kind, length, length + len(placeholder)))
+        else:
+            placeholder = f"[{span.kind.upper()}]"
+        pieces.append(placeholder)
+        length += len(placeholder)
+        counts[span.kind] += 1
+        cursor = span.end
+    pieces.append(text[cursor:])
+    return "".join(pieces), counts, placed
+
+
+class PlaceholderNumbers:
+    """Numbered placeholders shared by one transcript's text and speaker labels.
+
+    The same value (ignoring case and spacing) always gets the same number;
+    placeholders already present in the transcript are skipped.
+    """
+
+    def __init__(self, reserved: Iterable[str] = ()) -> None:
+        self._taken: set[str] = set(reserved)
+        self._by_value: dict[tuple[str, str], str] = {}
+        self._next: Counter[str] = Counter()
+
+    def label(self, kind: str, value: str) -> str:
+        key = (kind, " ".join(value.casefold().split()))
+        if key not in self._by_value:
+            while True:
+                self._next[kind] += 1
+                candidate = f"[{kind.upper()} {self._next[kind]}]"
+                if candidate not in self._taken:
+                    break
+            self._taken.add(candidate)
+            self._by_value[key] = candidate
+        return self._by_value[key]
+
+    def known(self, kind: str, value: str) -> str | None:
+        """The placeholder already given to this value, if any."""
+        return self._by_value.get((kind, " ".join(value.casefold().split())))
+
+
+# Up to three spaces or punctuation characters between two address pieces
+# (a comma and space, a line break, an ideographic or Arabic comma).
+_ADDRESS_GAP = re.compile(r"[\s,.;:/\-、،]{0,3}")
+_EDGE = " \t\r\n.,;:!?、。,!?()「」\"'"
+
+
+def join_address_spans(text: str, spans: Iterable[Span]) -> list[Span]:
+    """Merge address spans that overlap or are separated only by a short gap."""
+    joined: list[Span] = []
+    for span in sorted(spans):
+        if joined and (
+            span.start <= joined[-1].end
+            or _ADDRESS_GAP.fullmatch(text[joined[-1].end : span.start])
+        ):
+            last = joined[-1]
+            joined[-1] = Span(last.start, max(last.end, span.end), last.kind)
+        else:
+            joined.append(span)
+    return joined
+
+
+def _merge_overlaps(spans: list[Span]) -> list[Span]:
+    merged: list[Span] = []
+    for span in spans:
+        if merged and span.start < merged[-1].end:
+            last = merged[-1]
+            merged[-1] = Span(last.start, max(last.end, span.end), last.kind)
+        else:
+            merged.append(span)
+    return merged
+
+
+def _uncovered(text: str, span: Span, chosen: list[Span]) -> list[Span]:
+    """The parts of `span` no chosen span covers, trimmed, that hold a letter or digit."""
+    pieces = []
+    start = span.start
+    for other in sorted(chosen):
+        if other.end <= start or other.start >= span.end:
+            continue
+        if other.start > start:
+            pieces.append((start, other.start))
+        start = max(start, other.end)
+    if start < span.end:
+        pieces.append((start, span.end))
+    out = []
+    for s, e in pieces:
+        while s < e and text[s] in _EDGE:
+            s += 1
+        while e > s and text[e - 1] in _EDGE:
+            e -= 1
+        if any(char.isalnum() for char in text[s:e]):
+            out.append(Span(s, e, span.kind))
+    return out
+
+
+# --- Rule-based Japanese and Chinese postal addresses ------------------------
+# Models trained on space-separated text miss most of these (decision 0003),
+# so a pattern anchored on the administrative divisions finds them. A match
+# needs a division and a block or street number; a division alone is not an
+# address.
+
+_JA_PREFECTURES = (
+    "北海道|青森県|岩手県|宮城県|秋田県|山形県|福島県|茨城県|栃木県|群馬県|埼玉県|千葉県|"
+    "東京都|神奈川県|新潟県|富山県|石川県|福井県|山梨県|長野県|岐阜県|静岡県|愛知県|三重県|"
+    "滋賀県|京都府|大阪府|兵庫県|奈良県|和歌山県|鳥取県|島根県|岡山県|広島県|山口県|徳島県|"
+    "香川県|愛媛県|高知県|福岡県|佐賀県|長崎県|熊本県|大分県|宮崎県|鹿児島県|沖縄県"
+)
+_JA_N = r"(?:[0-9０-９]+|[一二三四五六七八九十百]+)"
+_JA_NAME = r"[一-鿿々ァ-ヶー]"
+_JA_STREET = r"[一-鿿々ぁ-んァ-ヶー0-9０-９]"
+_JA_NUMBER = (
+    rf"(?:{_JA_N}丁目(?:{_JA_N}(?:番地?|[-‐－])(?:{_JA_N}号?)?)?"
+    rf"|{_JA_N}番地?(?:の?{_JA_N}号?)?"
+    rf"|{_JA_N}[-‐－]{_JA_N}(?:[-‐－]{_JA_N})?)"
+)
+_JA_LOCAL = rf"(?:{_JA_NAME}{{1,6}}?[市郡])?(?:{_JA_NAME}{{1,6}}?[区町村])?{_JA_STREET}{{0,15}}?{_JA_NUMBER}"
+_JA_WITH_PREFECTURE = re.compile(rf"(?:{_JA_PREFECTURES}){_JA_LOCAL}")
+_JA_CITY_WARD = re.compile(
+    rf"{_JA_NAME}{{1,6}}?市{_JA_NAME}{{1,6}}?区{_JA_STREET}{{0,15}}?{_JA_NUMBER}"
+)
+_JA_LEADING_WORDS = ("お届け先", "届け先", "送付先", "新住所", "現住所", "住所", "宛先")
+
+_CN_PROVINCES = (
+    "北京市|天津市|上海市|重庆市|河北省|山西省|辽宁省|吉林省|黑龙江省|江苏省|浙江省|安徽省|"
+    "福建省|江西省|山东省|河南省|湖北省|湖南省|广东省|海南省|四川省|贵州省|云南省|陕西省|"
+    "甘肃省|青海省|台湾省|内蒙古自治区|广西壮族自治区|西藏自治区|宁夏回族自治区|"
+    "新疆维吾尔自治区|香港特别行政区|澳门特别行政区"
+)
+# Characters that start or join the surrounding sentence ("住在", "寄到",
+# "地址是"), never part of a place name.
+_CN_NAME = r"[^\W\d_在住到寄于从往是我的了和与把给向至搬去来请您你他她们,。、]"
+_CN_STREET = r"[一-鿿A-Za-z0-9０-９]"
+_CN_N = r"(?:[0-9０-９]+|[一二三四五六七八九十]+)"
+_CN_ROAD = (
+    rf"{_CN_STREET}{{1,15}}?(?:大道|大街|胡同|路|街|道|巷|里)(?:{_CN_N}段)?{_CN_N}号院?"
+    rf"(?:{_CN_N}(?:号楼|栋|幢|单元|层|楼|室))*"
+)
+_CN_LOCAL = (
+    rf"(?:{_CN_NAME}{{1,8}}?(?:自治州|地区|盟|市))?(?:{_CN_NAME}{{1,8}}?[区县市旗])?"
+    rf"(?:{_CN_NAME}{{1,8}}?(?:街道|镇|乡))?{_CN_ROAD}"
+)
+_CN_WITH_PROVINCE = re.compile(rf"(?:{_CN_PROVINCES}){_CN_LOCAL}")
+_CN_CITY_DISTRICT = re.compile(rf"{_CN_NAME}{{1,6}}?市{_CN_NAME}{{1,6}}?[区县]{_CN_ROAD}")
+
+
+def cjk_addresses(text: str) -> list[Span]:
+    """Japanese and Chinese postal addresses found by pattern, in text order."""
+    found: list[Span] = []
+    for anchored, local, leading in (
+        (_JA_WITH_PREFECTURE, _JA_CITY_WARD, _JA_LEADING_WORDS),
+        (_CN_WITH_PROVINCE, _CN_CITY_DISTRICT, ()),
+    ):
+        first = [Span(m.start(), m.end(), "address") for m in anchored.finditer(text)]
+        found.extend(first)
+        for match in local.finditer(text):
+            start, end = match.start(), match.end()
+            if any(s.start < end and start < s.end for s in found):
+                continue
+            for word in leading:
+                if text.startswith(word, start):
+                    start += len(word)
+                    break
+            found.append(Span(start, end, "address"))
+    return join_address_spans(text, found)
 
 
 def strip_placeholders(text: str) -> str:

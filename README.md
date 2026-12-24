@@ -36,14 +36,16 @@ follows the D.A.V.I.D. Agent Foundry lifecycle:
 | 0. Make main safe | Done in pull request #1 |
 | 1. Define | Done in pull request #2: result schema, language policy, manifest, success criteria, regression cases |
 | 2. Build: text core | Done in pull request #3: ingest, language ID, redaction, keyphrases, summaries, telecom terms, CLI |
-| 2b. Build: model providers | In progress. Sentiment on `claude/model-providers` (model registry, `nlp-ta models`, decision 0002); then entities, topics, GlotLID, SaT segmentation |
+| 2b. Build: model providers | In progress. Sentiment done in pull request #5 (decision 0002). Names, addresses and entities on `claude/entities` (decision 0003); then topics, GlotLID, SaT segmentation |
 | 3. Build: voice | Planned |
 | 4. Tune, 5. Evaluate, 6. Deploy, 7. Monitor and place | Planned |
 
 The text core analyses text transcripts offline, with no model downloads.
-Sentiment uses a pinned local model once it is fetched (see Models); without
-it, and for entities and topics until their providers land, the stage reports
-`skipped` with a warning naming the fix. No stage returns a made-up score.
+Sentiment, entities and name and address redaction use pinned local models
+once they are fetched (see Models). Without them, and for topics until its
+provider lands, the stage reports `skipped` (redaction falls back to the
+formatted identifiers) with a warning naming the fix. No stage returns a
+made-up score.
 
 ## Quickstart
 
@@ -64,19 +66,34 @@ What runs offline, by stage:
 | --- | --- | --- |
 | ingest | built in | Unicode speaker labels, VTT voice tags, CRLF, bad rows and cues skipped with warnings |
 | language_id | py3langid | Below 0.5 confidence the language is `und`, with a warning |
-| redact | built in, phonenumbers | Email, phone, Luhn-checked cards, IBAN mod 97, IP addresses; every tier |
+| redact | built in, phonenumbers; GLiNER models (see Models) | Email, phone, Luhn-checked cards, IBAN mod 97, IP addresses, Japanese and Chinese postal addresses; names and addresses with the models; every tier |
 | segment | rule-based splitter | Latin, Cyrillic, Arabic, Devanagari and CJK terminators, abbreviations |
 | keyphrases | frequency baseline | Stopwords from stopwords-iso; telecom terms are never stopwords |
 | summary | extractive | Highest-weighted sentences in order; each cites its segment |
 | domain | telecom term lists | en, es, pt, fr, de, it; other languages skip with a warning |
 | report | built in | Segments, words (characters for zh and ja) and talk time per speaker |
 | sentiment | pinned model (see Models) | Skipped with `models_extra_missing` or `model_not_downloaded` until installed and fetched |
-| entities, topics | none yet | Skipped with `provider_unavailable` |
+| entities | pinned GLiNER models (see Models) | People and addresses (as their placeholders), organisations, locations, products, dates, amounts; skipped with `provider_unavailable` without the models |
+| topics | none yet | Skipped with `provider_unavailable` |
 
 Redaction limits, stated on every result as warnings where they apply:
 
-- Names and street addresses are not redacted yet: they need the entity
-  model. Every result carries a `names_not_redacted` warning until it lands.
+- Names and postal addresses are redacted with two GLiNER models (decision
+  0003) and become numbered placeholders, `[NAME 1]`, `[ADDRESS 2]`: the same
+  number for the same value, shared with speaker labels that are detected
+  names. Without the models (or if they fail), only the formatted
+  identifiers and Japanese and Chinese postal addresses are redacted, and the
+  result carries a `names_not_redacted` warning.
+- Postal addresses are not reliably redacted in every language: results in
+  any language other than en, fr, de, pt, it, ar and hi carry an
+  `addresses_unreliable` warning. Those seven fully hid every address in a
+  small probe set labelled by Claude, not by hand (decision 0003).
+- The models also hide some ordinary words: "home" or "contact number" can
+  become `[ADDRESS n]`, and Spanish "Vivo" ("I live") can become `[NAME n]`.
+  Pronouns and first-person possessives tagged as names ("I", "Ich", "私",
+  the "J" of "J'habite", "Meine", "我家") are kept; those that are also
+  common given names (Spanish "ella" and "mía", Italian "mia") are not, so
+  they are hidden.
 - Phone numbers written without a `+` are found in the national formats of
   the transcript language's countries (`src/nlp_ta/data/phone_regions.yaml`).
   A national-format number from an unrelated country is indistinguishable
@@ -100,6 +117,7 @@ uv sync --extra models                # torch from PyPI (bundles CUDA on Linux)
 uv sync --extra models --extra cpu    # CPU-only torch from the PyTorch index
 uv run nlp-ta models list             # each model, its pin, licence and whether it is present
 uv run nlp-ta models fetch sentiment  # download the pinned revision (all models when no name is given)
+uv run nlp-ta models fetch entities-pii entities-general entities-backbone-config
 ```
 
 `cpu` and `cuda` are mutually exclusive extras; with neither, torch comes
@@ -108,6 +126,14 @@ from PyPI. A gated model reads its token from `HF_TOKEN` at fetch time only.
 | Model | Stage | Repository and revision | Licence | Disk |
 | --- | --- | --- | --- | --- |
 | `sentiment` | sentiment | [Horizon-Labs/multilingual-sentiment-base](https://huggingface.co/Horizon-Labs/multilingual-sentiment-base) at `527798bdff86b0e3edf1df2a61361879ca41e7ec` | Apache-2.0, with a NOTICE carrying mmBERT's MIT licence | 1.2 GB |
+| `entities-pii` | redact, entities | [E3-JSI/gliner-multi-pii-domains-v1](https://huggingface.co/E3-JSI/gliner-multi-pii-domains-v1) at `66b7951b1e020535d2f470d4b35bc90149a1ed0d` | Apache-2.0 | 1.1 GB |
+| `entities-general` | redact, entities | [urchade/gliner_multi-v2.1](https://huggingface.co/urchade/gliner_multi-v2.1) at `443d26d654e0324125a96bebd8e796c14ff2efe6` (safetensors only) | Apache-2.0 | 1.1 GB |
+| `entities-backbone-config` | redact, entities | [microsoft/mdeberta-v3-base](https://huggingface.co/microsoft/mdeberta-v3-base) at `a0484667b22365f84929a935b5e50a51f71f159d`, `config.json` only, no weights | MIT | 44 KB |
+
+The two GLiNER models share the tokenizer saved with `entities-pii`, and
+GLiNER builds their mDeBERTa encoder from the pinned `config.json`, so
+nothing is downloaded when they load. Redaction runs both; the entities
+stage runs the general one again on the redacted text.
 
 The fetch also downloads the model's `LICENSE` and `NOTICE`, and a model
 folder without them is not treated as present. If you redistribute the
@@ -121,8 +147,10 @@ files on with them.
 - Device: CPU in float32 by default. Set `NLP_TA_DEVICE=cuda` (or another
   torch device name) to run on a GPU; this needs the PyPI torch, not
   `--extra cpu`.
-- Measured on elmo (i9-12900K, CPU): about 1.5 GB peak memory and 16 ms per
-  short sentence after a load of about 4.5 seconds.
+- Measured on elmo (i9-12900K, CPU): sentiment alone about 1.5 GB peak
+  memory and 16 ms per short sentence after a load of about 4.5 seconds.
+  With the entity models as well, about 4.6 GB peak and roughly 80 ms per
+  sentence for each GLiNER pass (three passes per segment).
 
 ### Running the model checks
 
@@ -131,7 +159,7 @@ blocks the network. The integration tests use the real models:
 
 ```
 uv sync --extra models
-uv run nlp-ta models fetch sentiment
+uv run nlp-ta models fetch
 uv run pytest -m integration
 uv run pytest tests/regression -m 'not legacy' --runxfail
 NLP_TA_DEVICE=cuda uv run pytest -m integration   # on a GPU
@@ -209,8 +237,9 @@ src/nlp_ta/        package
   ingest.py          file parsers          text.py       normalise, split, tokenise
   language_id.py     detection and tiers   redact.py     PII recognizers
   analysis.py        keyphrases, summary   domain.py     telecom terms (data/)
-  models.py          model registry        providers/    sentiment model provider
-  cli.py             nlp-ta command        observability.py  JSON logs
+  models.py          model registry        providers/    sentiment and entity models
+  pronouns.py        pronoun lists         cli.py        nlp-ta command
+  observability.py   JSON logs
 schema/            committed JSON Schema of AnalysisResult
 samples/           synthetic transcripts for the quickstart
 tests/core/        unit and end-to-end tests for the text core and providers
@@ -254,6 +283,7 @@ publish the port on `127.0.0.1:8002` rather than all host interfaces.
 | 2026-11-29 | Owner, Claude | Owner confirmed thresholds, tier 1 languages, Python 3.15 support and port 8002; Claude replaced five components that lack 3.15 support (decision 0001) |
 | 2026-11-29 | Owner, Claude | Owner set the diarization threshold to 11.2% strict on VoxConverse v0.3 and chose a slot in agents_of_jarvis; Claude tested pyannote on Python 3.15 (it does not run) and reopened the diarization provider in decision 0001 |
 | 2026-11-29 | Claude | Build, text core: parsers, normalisation and splitting, offline language ID, redaction, keyphrases, extractive summary, telecom terms, pipeline, JSON logging, CLI; 10 of the 11 regression cases pass; the German and Japanese sentiment case waits for the model providers |
-| 2026-11-29 | Owner, Claude | Owner transferred the repository to TMC-The-Meredith-Collective and renamed it transcript_analysis; the package, command, manifest and slot keep the name nlp_ta, documented under Names. The owner also renamed agents_of_jarvis to TMC-The-Meredith-Collective/david-agents-master; the placement record follows it |
+| 2026-11-29 | Owner, Claude | Owner transferred the repository to TMC-The-Meredith-Collective and renamed it transcript_analysis; the package, command, manifest and slot keep the name nlp_ta, documented under Names. The owner also renamed agents_of_jarvis to TMC-The-Meredith-Collective/jarvis-agents-master; the placement record follows it |
 | 2026-11-30 | Claude | Landed the rename documentation and added `CLAUDE.md` for coding agents, checked against the code on `main` |
 | 2026-12-04 | Owner, Claude | Model providers, sentiment: model registry and `nlp-ta models list/fetch`; CPU-only torch extra and a `models` CI job. The first pinned model (clapAI modernBERT-base) scored the German regression case positive; Claude shortlisted and measured six replacements and the owner chose Horizon-Labs multilingual-sentiment-base (decision 0002) |
+| 2026-12-21 | Owner, Claude | Model providers, entities: names and postal addresses redacted with the union of two GLiNER models at threshold 0.3 (owner's choice after Claude measured three on a small probe set it labelled), a personal pronoun rule, in-project word splitting for Japanese, Chinese and Hindi, and rule-based Japanese and Chinese postal addresses; the entities stage; an early WikiANN entity F1 reading (decision 0003) |

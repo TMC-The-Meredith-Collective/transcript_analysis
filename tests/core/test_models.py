@@ -40,6 +40,51 @@ def test_sentiment_model_keeps_its_licence_and_notice_beside_the_weights():
         assert name in spec.required_files
 
 
+def test_no_model_downloads_pickled_weights():
+    # Pickle files can run code when loaded; weights come as safetensors only.
+    for spec in models.REGISTRY.values():
+        for pattern in spec.allow_patterns:
+            assert not pattern.endswith((".bin", ".pt", ".pth", ".pkl", ".ckpt")), spec.name
+
+
+def test_entity_models_are_registered_with_their_pins_and_licences():
+    expected = {
+        "entities-pii": (
+            "E3-JSI/gliner-multi-pii-domains-v1",
+            "66b7951b1e020535d2f470d4b35bc90149a1ed0d",
+            "apache-2.0",
+        ),
+        "entities-general": (
+            "urchade/gliner_multi-v2.1",
+            "443d26d654e0324125a96bebd8e796c14ff2efe6",
+            "apache-2.0",
+        ),
+        "entities-backbone-config": (
+            "microsoft/mdeberta-v3-base",
+            "a0484667b22365f84929a935b5e50a51f71f159d",
+            "mit",
+        ),
+    }
+    for name, (repo_id, revision, license_id) in expected.items():
+        spec = models.REGISTRY[name]
+        assert (spec.repo_id, spec.revision, spec.license) == (repo_id, revision, license_id)
+        assert spec.stage is Stage.ENTITIES
+        assert spec.provider == "gliner"
+    # Both GLiNER models read the tokenizer saved with the PII model, which
+    # gives identical token ids and predictions (decision 0003).
+    assert "tokenizer.json" in models.REGISTRY["entities-pii"].required_files
+    assert models.REGISTRY["entities-general"].allow_patterns == (
+        "gliner_config.json",
+        "model.safetensors",
+    )
+
+
+def test_the_backbone_entry_downloads_its_configuration_only():
+    spec = models.REGISTRY["entities-backbone-config"]
+    assert spec.allow_patterns == ("config.json",)
+    assert spec.required_files == ("config.json",)
+
+
 def test_manifest_lists_every_registered_provider():
     manifest = yaml.safe_load((ROOT / "agent.yaml").read_text(encoding="utf-8"))
     providers = set(manifest["model"]["local_providers"])
